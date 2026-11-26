@@ -5,6 +5,7 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -17,6 +18,25 @@ import (
 	"github.com/jwriteclub/spec/internal/project"
 	"github.com/jwriteclub/spec/internal/proposal"
 )
+
+// FileRethinkLocked stores a replacement proposal and supersedes the original
+// under the caller's decision lock. A refused supersede removes the replacement.
+func (w *Workflow) FileRethinkLocked(lock *project.Lock, root, original string, replacement *proposal.Proposal, author string) *Error {
+	if e := held(lock); e != nil {
+		return e
+	}
+	store := w.Store(root)
+	if err := store.Create(replacement); err != nil {
+		return internalErr(err)
+	}
+	if _, e := w.RejectLocked(lock, root, original, "superseded by rethink "+replacement.ID, author); e != nil {
+		if err := store.Remove(replacement.ID); err != nil && !errors.Is(err, proposal.ErrNotFound) {
+			lg.WithError(err).Warn("cannot remove " + replacement.ID + " after a failed supersede")
+		}
+		return e
+	}
+	return nil
+}
 
 // Item decisions a rethink is told about (spec ui's sidebar words, in
 // .spec/checks.json).

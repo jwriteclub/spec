@@ -35,6 +35,10 @@ type propWatcher struct {
 
 // newPropWatcher starts watching the proposals of the project at root.
 func newPropWatcher(root string) *propWatcher {
+	return openPropWatcher(root, false)
+}
+
+func openPropWatcher(root string, poll bool) *propWatcher {
 	w := &propWatcher{
 		dir: filepath.Join(root, filepath.FromSlash(proposal.Dir)),
 		ch:  make(chan proposalsChangedMsg, 1), done: make(chan struct{}),
@@ -42,7 +46,7 @@ func newPropWatcher(root string) *propWatcher {
 	var events <-chan fsnotify.Event
 	var errs <-chan error
 	var fw *fsnotify.Watcher
-	if err := os.MkdirAll(w.dir, 0o755); err == nil {
+	if err := os.MkdirAll(w.dir, 0o755); err == nil && !poll {
 		if f, err := fsnotify.NewWatcher(); err == nil {
 			if err := f.Add(w.dir); err == nil {
 				fw, events, errs = f, f.Events, f.Errors
@@ -55,7 +59,7 @@ func newPropWatcher(root string) *propWatcher {
 		lg.Info("fsnotify unavailable for proposals; polling")
 	}
 	w.wg.Add(1)
-	go w.run(fw, events, errs)
+	go w.run(fw, events, errs, w.stampOf())
 	return w
 }
 
@@ -76,12 +80,11 @@ func (w *propWatcher) stampOf() string {
 	return b.String()
 }
 
-func (w *propWatcher) run(fw *fsnotify.Watcher, events <-chan fsnotify.Event, errs <-chan error) {
+func (w *propWatcher) run(fw *fsnotify.Watcher, events <-chan fsnotify.Event, errs <-chan error, last string) {
 	defer w.wg.Done()
 	if fw != nil {
 		defer func() { _ = fw.Close() }()
 	}
-	last := w.stampOf()
 	tick := time.NewTicker(pollEvery)
 	defer tick.Stop()
 	settle := time.NewTimer(time.Hour)

@@ -95,9 +95,9 @@ func (a *App) bufferedOf(id string) []*bufferedApply {
 }
 
 // inBuffers reports whether every unsaved edit of e is in its buffer now.
-func (a *App) inBuffers(e *bufferedApply) bool {
+func (ws *Workspace) inBuffers(e *bufferedApply) bool {
 	for path, state := range e.edits {
-		doc, ok := a.ws.Docs()[path]
+		doc, ok := ws.Docs()[path]
 		if !ok || !doc.Ed.Buffer().Holds(state) {
 			return false
 		}
@@ -105,12 +105,36 @@ func (a *App) inBuffers(e *bufferedApply) bool {
 	return true
 }
 
+// canRestoreApply reports whether every buffered edit is still in the
+// history, either applied or available for redo.
+func (ws *Workspace) canRestoreApply(e *bufferedApply) bool {
+	for path, state := range e.edits {
+		doc, ok := ws.Docs()[path]
+		if !ok || !doc.Ed.Buffer().Undone(state) && !doc.Ed.Buffer().Holds(state) {
+			return false
+		}
+	}
+	return true
+}
+
+func (ws *Workspace) landedApplies(path string, buffered []*bufferedApply) []*bufferedApply {
+	var landed []*bufferedApply
+	d := ws.Docs()[path]
+	for _, e := range buffered {
+		if state, ok := e.edits[path]; ok && d.Ed.Buffer().Holds(state) {
+			delete(e.edits, path)
+			landed = append(landed, e)
+		}
+	}
+	return landed
+}
+
 // withBuffered lays the applies in the buffers over p, as loaded from the
 // store, and reports whether they finish it.
 func (a *App) withBuffered(p *proposal.Proposal) bool {
 	held, whole := false, false
 	for _, e := range a.bufferedOf(p.ID) {
-		if !a.inBuffers(e) {
+		if !a.ws.inBuffers(e) {
 			continue
 		}
 		held, whole = true, whole || e.whole
@@ -134,7 +158,7 @@ func (a *App) withBuffered(p *proposal.Proposal) bool {
 func (a *App) bufferedShape() string {
 	var b strings.Builder
 	for _, e := range a.buffered {
-		fmt.Fprintf(&b, "%s=%t;", e.seen.ID, a.inBuffers(e))
+		fmt.Fprintf(&b, "%s=%t;", e.seen.ID, a.ws.inBuffers(e))
 	}
 	return b.String()
 }
@@ -145,15 +169,10 @@ func (a *App) bufferedShape() string {
 // is undone, which returns their cards; ^Y then finds the fix done by hand.
 func (a *App) reconcileBuffered() {
 	a.buffered = slices.DeleteFunc(a.buffered, func(e *bufferedApply) bool {
-		if a.inBuffers(e) {
+		if a.ws.inBuffers(e) {
 			return false
 		}
-		drop := len(e.keys) > 0
-		for path, state := range e.edits {
-			if doc, ok := a.ws.Docs()[path]; !ok || !doc.Ed.Buffer().Undone(state) && !doc.Ed.Buffer().Holds(state) {
-				drop = true
-			}
-		}
+		drop := len(e.keys) > 0 || !a.ws.canRestoreApply(e)
 		if drop {
 			for _, k := range e.keys {
 				delete(a.side.state.Decided[e.seen.ID], k)
@@ -191,12 +210,7 @@ func (a *App) recordSaved(lock *project.Lock, path string) *receipts {
 	r := &receipts{}
 	a.reconcileBuffered()
 	var ids []string
-	for _, e := range a.buffered {
-		state, ok := e.edits[path]
-		if !ok || !a.ws.Docs()[path].Ed.Buffer().Holds(state) {
-			continue
-		}
-		delete(e.edits, path)
+	for _, e := range a.ws.landedApplies(path, a.buffered) {
 		if !slices.Contains(ids, e.seen.ID) {
 			ids = append(ids, e.seen.ID)
 		}
@@ -235,13 +249,7 @@ func (a *App) recordLanded(lock *project.Lock, id, path string, r *receipts) {
 	if d == nil {
 		return
 	}
-	var rec *proposal.Proposal
-	var e *workflow.Error
-	if whole {
-		rec, e = a.wf.SettleSeenLocked(lock, a.ws.Root, seen, *d)
-	} else {
-		rec, e = a.wf.RecordPartialSeenLocked(lock, a.ws.Root, seen, *d)
-	}
+	rec, e := recordBufferedDecision(a.wf, lock, a.ws.Root, seen, *d, whole)
 	if e != nil {
 		a.receiptRefused(id, e, r)
 		if e.Code == "changed" || e.Code == "not_pending" {
@@ -255,6 +263,13 @@ func (a *App) recordLanded(lock *project.Lock, id, path string, r *receipts) {
 	if rec.Status == proposal.StatusApplied {
 		r.notes = append(r.notes, id+" applied")
 	}
+}
+
+func recordBufferedDecision(wf *workflow.Workflow, lock *project.Lock, root string, seen *proposal.Proposal, d proposal.Decision, whole bool) (*proposal.Proposal, *workflow.Error) {
+	if whole {
+		return wf.SettleSeenLocked(lock, root, seen, d)
+	}
+	return wf.RecordPartialSeenLocked(lock, root, seen, d)
 }
 
 // landedHunks takes the hunks in path out of es: the receipt of a save that
@@ -307,8 +322,8 @@ func allOf(es []*bufferedApply) (*proposal.Decision, bool) {
 
 // hunkFile is the file hunk n of p edits ("" when p has no such hunk).
 func hunkFile(p *proposal.Proposal, n int) string {
-	if p.Primary != nil && p.Primary.N == n {
-		return p.Primary.File
+	if primary := p.PrimaryOf(n); primary != nil {
+		return primary.File
 	}
 	h, _ := hunkOf(p, n)
 	return h.File

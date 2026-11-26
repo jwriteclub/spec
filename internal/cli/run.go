@@ -288,6 +288,7 @@ func (s *session) rootCommand() *cobra.Command {
 		s.approveCommand(),
 		s.rejectCommand(),
 		s.lspCommand(),
+		s.editorCommand(),
 		s.uiCommand(),
 		s.replayCommand(),
 	)

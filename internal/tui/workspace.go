@@ -22,6 +22,7 @@ import (
 	"github.com/jwriteclub/spec/internal/mdspec"
 	"github.com/jwriteclub/spec/internal/pos"
 	"github.com/jwriteclub/spec/internal/project"
+	"github.com/jwriteclub/spec/internal/proposal"
 	"github.com/jwriteclub/spec/internal/spell"
 	"github.com/jwriteclub/spec/internal/tui/editor"
 	"github.com/jwriteclub/spec/internal/workflow"
@@ -208,6 +209,31 @@ func (ws *Workspace) Doc(path string) (*Doc, error) {
 // Docs returns the open documents.
 func (ws *Workspace) Docs() map[string]*Doc {
 	return ws.docs
+}
+
+func (ws *Workspace) draftOverlay() map[string][]byte {
+	overlay := make(map[string][]byte, len(ws.docs))
+	for path, d := range ws.docs {
+		overlay[path] = d.Ed.Buffer().Bytes()
+	}
+	return overlay
+}
+
+// refreshDraftSnapshot makes a reviewed check follow the edits it authorized.
+func (ws *Workspace) refreshDraftSnapshot(p *proposal.Proposal, paths []string) {
+	for _, path := range paths {
+		if len(p.CheckFiles) != 0 {
+			p.CheckFiles[path] = proposal.FileHash(ws.docs[path].Ed.Buffer().Bytes())
+		}
+	}
+	if len(p.CheckDeps) != 0 {
+		loaded, err := project.Load(ws.Root, ws.draftOverlay())
+		if err != nil {
+			lg.WithError(err).Warn("cannot refresh the check snapshot after applying into the buffers")
+			return
+		}
+		workflow.RefreshOwnSnapshot(p, loaded.Spec)
+	}
 }
 
 // SetEditorOptions changes the options of every open and future editor.
@@ -495,10 +521,17 @@ func (ws *Workspace) Save(d *Doc) (int, error) {
 
 // SaveLocked is Save for a caller that holds the project lock.
 func (ws *Workspace) SaveLocked(d *Doc) (int, error) {
+	return ws.saveLocked(d, true)
+}
+
+func (ws *Workspace) saveLocked(d *Doc, restoreDeleted bool) (int, error) {
 	buf := append([]byte(nil), d.Ed.Buffer().Bytes()...)
 	path := d.Ed.Path()
 	abs := filepath.Join(ws.Root, filepath.FromSlash(path))
 	if _, err := os.Lstat(abs); errors.Is(err, fs.ErrNotExist) {
+		if !restoreDeleted {
+			return 0, ErrConflict
+		}
 		// Deleted on disk (by an agent, a branch switch): ^O writes the
 		// buffer back rather than leaving no way to keep the edits.
 		if err := writeNew(abs, buf); err != nil {

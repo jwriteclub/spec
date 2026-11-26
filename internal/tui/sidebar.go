@@ -774,32 +774,19 @@ func (a *App) applyInto(seen *proposal.Proposal, accept []int, format bool) (*pr
 	}
 	var first *Location
 	edits := make(map[string]uint64, len(results))
+	paths := make([]string, 0, len(results))
 	for _, r := range results {
 		d := docs[r.path]
 		d.Ed.ReplaceAll(r.after, mapOffset(r.before, r.after, d.Ed.Cursor()))
 		if r.after != r.before {
 			edits[r.path] = d.Ed.Buffer().StateID()
 		}
-		if len(seen.CheckFiles) > 0 {
-			seen.CheckFiles[r.path] = proposal.FileHash([]byte(r.after))
-		}
+		paths = append(paths, r.path)
 		if first == nil {
 			first = &Location{Path: r.path, Off: mapOffset(r.before, r.after, r.start)}
 		}
 	}
-	if len(seen.CheckDeps) > 0 {
-		// The buffers now hold this proposal's own edits: its dependency
-		// snapshot follows them, as the file hashes above do.
-		overlay := map[string][]byte{}
-		for path, doc := range a.ws.docs {
-			overlay[path] = doc.Ed.Buffer().Bytes()
-		}
-		if loaded, err := project.Load(a.ws.Root, overlay); err == nil {
-			workflow.RefreshOwnSnapshot(seen, loaded.Spec)
-		} else {
-			lg.WithError(err).Warn("cannot refresh the check snapshot after applying into the buffers")
-		}
-	}
+	a.ws.refreshDraftSnapshot(seen, paths)
 	switch {
 	case first != nil && a.afterWait:
 		a.appliedAt = &landing{loc: *first}
@@ -824,10 +811,7 @@ type fileResult struct {
 // buffers, formatted as ^F formats when format is set, without changing
 // buffer contents. Preparation may persist a stale-primary receipt.
 func (a *App) wouldBe(seen *proposal.Proposal, accept []int, format bool) (*proposal.Prepared, []fileResult, *workflow.Error) {
-	overlay := map[string][]byte{}
-	for p, d := range a.ws.Docs() {
-		overlay[p] = d.Ed.Buffer().Bytes()
-	}
+	overlay := a.ws.draftOverlay()
 	var prep *proposal.Prepared
 	var e *workflow.Error
 	if a.heldLock != nil {

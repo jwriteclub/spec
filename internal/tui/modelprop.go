@@ -34,11 +34,7 @@ type modelConfirm struct {
 
 // bufferOverlay is the open documents' text, laid over the files on disk.
 func (a *App) bufferOverlay() map[string][]byte {
-	overlay := map[string][]byte{}
-	for p, d := range a.ws.Docs() {
-		overlay[p] = d.Ed.Buffer().Bytes()
-	}
-	return overlay
+	return a.ws.draftOverlay()
 }
 
 // modelGate runs before y applies model proposal p: when the model moved since
