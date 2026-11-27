@@ -287,3 +287,147 @@ func TestEditorServesSnapshotsWhileAnswerChecksRun(t *testing.T) {
 	require.NoError(t, input.Close(), "a disconnected peer cancels the outstanding answer")
 	require.NoError(t, process.Wait())
 }
+
+func TestEditorChecksAndGuardsProposalPreview(t *testing.T) {
+	requireGit(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	reply := modelReply{Summary: "No contradictions found"}.json(t)
+	setup := setupInfer(t, okReply(reply))
+	changed := strings.Replace(baseSpec, timingOld, timingNew, 1)
+	write(t, setup.dir, "demo.spec.md", changed)
+	peer, input, process := startEditorTestPeer(t, ctx, setup)
+	handshake := editorTestDecode[struct {
+		Capabilities []string `json:"capabilities"`
+	}](t, peer.request("initialize", map[string]any{"protocolVersions": []int{1}}))
+	require.Contains(t, handshake.Capabilities, "check.run")
+	type preview struct {
+		Revision string `json:"revision"`
+		Anchors  []struct {
+			Name   string `json:"name"`
+			Before string `json:"before"`
+			After  string `json:"after"`
+		} `json:"anchors"`
+	}
+	plan := editorTestDecode[preview](t, peer.request("check.preview", nil))
+	require.Len(t, plan.Anchors, 1)
+	require.Equal(t, "Frame.Timing", plan.Anchors[0].Name)
+	require.Equal(t, timingOld, plan.Anchors[0].Before)
+	require.Equal(t, timingNew, plan.Anchors[0].After)
+
+	changed = strings.Replace(changed, "at most 5 s", "at most 7 s", 1)
+	write(t, setup.dir, "demo.spec.md", changed)
+	args := map[string]any{
+		"mode": "propose", "mutationId": 1, "names": []string{"Frame.Timing"},
+		"reason": "Review the timing bound", "previewRevision": plan.Revision,
+	}
+	stale := peer.response(peer.send("check.run", args))
+	require.Contains(t, string(stale.Error), "proposal_preview_changed")
+	require.Equal(t, changed, readFile(t, setup.dir, "demo.spec.md"))
+	bodies, _ := setup.srv.requests()
+	require.Empty(t, bodies)
+
+	type result struct {
+		Message     string   `json:"message"`
+		ProposalIDs []string `json:"proposalIds"`
+	}
+	analysis := editorTestDecode[result](t, peer.request("check.run", map[string]any{"mode": "analyze", "mutationId": 2}))
+	require.Equal(t, "No contradictions found", analysis.Message)
+	check := editorTestDecode[result](t, peer.request("check.run", map[string]any{"mode": "check", "mutationId": 3}))
+	require.Contains(t, check.Message, "kept them in place")
+	require.Equal(t, changed, readFile(t, setup.dir, "demo.spec.md"))
+
+	plan = editorTestDecode[preview](t, peer.request("check.preview", nil))
+	args["mutationId"] = 4
+	args["previewRevision"] = plan.Revision
+	filed := editorTestDecode[result](t, peer.request("check.run", args))
+	require.Len(t, filed.ProposalIDs, 1)
+	require.Equal(t, baseSpec, readFile(t, setup.dir, "demo.spec.md"))
+	viewed := setup.run(t, "proposal", filed.ProposalIDs[0])
+	require.Equal(t, 0, viewed.code, viewed.stdout)
+	var recorded proposalData
+	viewed.decode(t, &recorded)
+	require.Equal(t, proposal.StatusPending, recorded.Proposal.Status)
+	require.Contains(t, recorded.Proposal.Primary.NewText, "at most 7 s")
+	require.Equal(t, "Review the timing bound", recorded.Proposal.Why)
+	peer.request("session.close", nil)
+	require.NoError(t, input.Close())
+	require.NoError(t, process.Wait())
+}
+
+func TestEditorCommitUsesReviewedSelection(t *testing.T) {
+	requireGit(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	setup := setupInfer(t, okReply(`{"subject":"spec: cap fragment duration","body":""}`))
+	const oldProse = "Prose that mentions $Frame.Order for the reader."
+	const newProse = "A separate comment about $Frame.Order."
+	const laterProse = "An unrelated edit about $Frame.Order."
+	replaceIn(t, setup.dir, "demo.spec.md", timingOld, timingNew)
+	replaceIn(t, setup.dir, "demo.spec.md", oldProse, newProse)
+	peer, input, process := startEditorTestPeer(t, ctx, setup)
+	peer.request("initialize", map[string]any{"protocolVersions": []int{1}})
+	type commitPreview struct {
+		Revision string   `json:"revision"`
+		Approval string   `json:"approval"`
+		Patch    string   `json:"patch"`
+		Trailers []string `json:"trailers"`
+		Changes  []struct {
+			ID    string `json:"id"`
+			Label string `json:"label"`
+		} `json:"changes"`
+	}
+	review := func() commitPreview {
+		t.Helper()
+		inventory := editorTestDecode[commitPreview](t, peer.request("commit.preview", nil))
+		require.Len(t, inventory.Changes, 2)
+		i := slices.IndexFunc(inventory.Changes, func(c struct {
+			ID    string `json:"id"`
+			Label string `json:"label"`
+		}) bool {
+			return c.Label == "$Frame.Timing"
+		})
+		require.NotEqual(t, -1, i)
+		plan := editorTestDecode[commitPreview](t, peer.request("commit.preview", map[string]any{
+			"previewRevision": inventory.Revision, "changeIds": []string{inventory.Changes[i].ID},
+		}))
+		require.Contains(t, plan.Patch, "at most 5 s")
+		require.NotContains(t, plan.Patch, newProse)
+		require.NotContains(t, plan.Patch, laterProse)
+		require.Len(t, plan.Trailers, 1)
+		require.Contains(t, plan.Trailers[0], "Spec-Change:")
+		return plan
+	}
+	plan := review()
+	draft := editorTestDecode[struct {
+		Message string `json:"message"`
+	}](t, peer.request("commit.draft", map[string]any{"previewRevision": plan.Approval, "mutationId": 1}))
+	require.Equal(t, "spec: cap fragment duration", draft.Message)
+
+	head := git(t, setup.dir, "rev-parse", "HEAD")
+	replaceIn(t, setup.dir, "demo.spec.md", newProse, laterProse)
+	stale := peer.response(peer.send("commit.create", map[string]any{
+		"previewRevision": plan.Approval, "message": "spec: use a revised subject", "mutationId": 2,
+	}))
+	require.Contains(t, string(stale.Error), "Saved files or HEAD changed")
+	require.Equal(t, head, git(t, setup.dir, "rev-parse", "HEAD"))
+
+	plan = review()
+	receipt := editorTestDecode[struct {
+		Commit string `json:"commit"`
+	}](t, peer.request("commit.create", map[string]any{
+		"previewRevision": plan.Approval, "message": "spec: use a revised subject", "mutationId": 3,
+	}))
+	require.Equal(t, strings.TrimSpace(git(t, setup.dir, "rev-parse", "HEAD")), receipt.Commit)
+	committed := git(t, setup.dir, "show", "HEAD:demo.spec.md")
+	require.Contains(t, committed, timingNew)
+	require.Contains(t, committed, oldProse)
+	require.NotContains(t, committed, laterProse)
+	require.Contains(t, readFile(t, setup.dir, "demo.spec.md"), laterProse)
+	message := git(t, setup.dir, "log", "-1", "--format=%B")
+	require.Contains(t, message, "spec: use a revised subject")
+	require.Contains(t, message, plan.Trailers[0])
+	peer.request("session.close", nil)
+	require.NoError(t, input.Close())
+	require.NoError(t, process.Wait())
+}

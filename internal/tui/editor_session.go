@@ -73,15 +73,16 @@ type editorOutlineRow struct {
 }
 
 type editorDocument struct {
-	ID       string             `json:"id"`
-	Path     string             `json:"path"`
-	Text     string             `json:"text"`
-	Revision uint64             `json:"revision"`
-	Outline  []editorOutlineRow `json:"outline"`
-	Dirty    bool               `json:"dirty"`
-	Conflict bool               `json:"conflict"`
-	CanUndo  bool               `json:"canUndo"`
-	CanRedo  bool               `json:"canRedo"`
+	ID         string             `json:"id"`
+	Path       string             `json:"path"`
+	Text       string             `json:"text"`
+	Revision   uint64             `json:"revision"`
+	Outline    []editorOutlineRow `json:"outline"`
+	Highlights []editorHighlight  `json:"highlights"`
+	Dirty      bool               `json:"dirty"`
+	Conflict   bool               `json:"conflict"`
+	CanUndo    bool               `json:"canUndo"`
+	CanRedo    bool               `json:"canRedo"`
 }
 
 type editorDiagnostic struct {
@@ -120,6 +121,9 @@ type EditorSession struct {
 	staged           []*bufferedApply
 	jobs             map[string]string
 	proposalVersions map[string]int
+	activeCheck      *editorCheckRun
+	lastCheck        *editorCheckResult
+	commitPlan       *editorCommitPlan
 }
 
 func OpenEditorSession(start string, wf *workflow.Workflow) (*EditorSession, error) {
@@ -352,7 +356,8 @@ func (s *EditorSession) document(d *Doc) editorDocument {
 		rows = append(rows, editorOutlineRow{Text: e.text, Depth: e.depth, Kind: kind, Position: b.Index().LSP(e.loc.Off)})
 	}
 	return editorDocument{ID: path, Path: path, Text: string(b.Bytes()), Revision: draftRevision(d), Outline: rows,
-		Dirty: b.Dirty(), Conflict: s.conflicts[path], CanUndo: b.CanUndo(), CanRedo: b.CanRedo()}
+		Highlights: documentHighlights(d),
+		Dirty:      b.Dirty(), Conflict: s.conflicts[path], CanUndo: b.CanUndo(), CanRedo: b.CanRedo()}
 }
 
 func editorWireRange(index *pos.Index, r pos.Range) editorRange {
@@ -389,7 +394,7 @@ func (s *EditorSession) snapshot() (any, *EditorError) {
 	jobs := []map[string]string{}
 	for _, p := range ps {
 		if p.Status == proposal.StatusPending {
-			proposals = append(proposals, editorProposalSummary{p.ID, p.Revision, p.Summary, p.Kind, p.Status})
+			proposals = append(proposals, editorProposalSummary{p.ID, p.Revision, p.Summary, p.Kind, p.Status, p.SourceKind})
 			if p.CheckState == "queued" || p.CheckState == "running" {
 				jobs = append(jobs, map[string]string{"proposalId": p.ID, "method": "check", "state": p.CheckState})
 			}
@@ -405,6 +410,7 @@ func (s *EditorSession) snapshot() (any, *EditorError) {
 	return map[string]any{
 		"root": s.root, "paths": paths, "documents": documents, "diagnostics": diagnostics,
 		"proposals": proposals, "jobs": jobs, "sequence": s.sequence,
+		"activeCheck": s.checkRunSnapshot(), "lastCheck": s.lastCheck,
 	}, nil
 }
 
@@ -414,12 +420,18 @@ type editorParams struct {
 	ProposalID             string            `json:"proposalId"`
 	ExpectedRevision       *uint64           `json:"expectedRevision"`
 	ExpectedDraftRevisions map[string]uint64 `json:"expectedDraftRevisions"`
+	SaveCleanDrafts        bool              `json:"saveCleanDrafts"`
 	Edits                  []editorTextEdit  `json:"edits"`
 	Hunks                  []int             `json:"hunks"`
 	Question               *int              `json:"question"`
 	Answer                 string            `json:"answer"`
 	Reason                 string            `json:"reason"`
 	ModelCheckHash         string            `json:"modelCheckHash"`
+	Mode                   string            `json:"mode"`
+	Names                  []string          `json:"names"`
+	PreviewRevision        string            `json:"previewRevision"`
+	ChangeIDs              []string          `json:"changeIds"`
+	Message                string            `json:"message"`
 }
 
 func (s *EditorSession) Call(ctx context.Context, method string, raw json.RawMessage) (any, *EditorError) {
@@ -453,10 +465,33 @@ func (s *EditorSession) Call(ctx context.Context, method string, raw json.RawMes
 			return nil, e
 		}
 		return s.document(d), nil
+	case "document.reading":
+		return s.readDocument(p)
 	case "document.edit", "document.undo", "document.redo", "document.save", "document.discard":
 		return s.changeDocument(method, p)
-	case "proposal.get", "proposal.applyHunks", "proposal.answer", "proposal.reject":
+	case "proposal.get", "proposal.applyHunks", "proposal.saveDrafts", "proposal.answer", "proposal.reject":
 		return s.changeProposal(ctx, method, p)
+	case "proposal.preview":
+		return s.previewProposal(p)
+	case "proposal.recheck":
+		return s.recheckProposal(ctx, p)
+	case "commit.preview":
+		return s.previewCommit(p)
+	case "commit.draft":
+		return s.draftCommitMessage(ctx, p)
+	case "commit.create":
+		return s.commitReviewed(p)
+	case "check.preview":
+		if e := s.checkReady(); e != nil {
+			return nil, e
+		}
+		preview, e := s.wf.PreviewPropose(s.ws.Project)
+		if e != nil {
+			return nil, editorWorkflowError(e)
+		}
+		return preview, nil
+	case "check.run":
+		return s.runEditorCheck(ctx, p)
 	default:
 		return nil, editorError("method_not_found", fmt.Sprintf("Unknown editor method %q", method), nil)
 	}
@@ -545,12 +580,16 @@ func editorTextChanges(before, after string) []editorTextEdit {
 		return []editorTextEdit{}
 	}
 	index := pos.NewIndex([]byte(before))
-	start := 0
+	start, end, newEnd := editorChangeBounds(before, after)
+	return []editorTextEdit{{Range: editorWireRange(index, pos.Range{Start: start, End: end}), Text: after[start:newEnd]}}
+}
+
+func editorChangeBounds(before, after string) (start, end, newEnd int) {
 	for start < min(len(before), len(after)) && before[start] == after[start] {
 		start++
 	}
-	end := len(before)
-	newEnd := len(after)
+	end = len(before)
+	newEnd = len(after)
 	for end > start && newEnd > start && before[end-1] == after[newEnd-1] {
 		end--
 		newEnd--
@@ -562,7 +601,7 @@ func editorTextChanges(before, after string) []editorTextEdit {
 		end++
 		newEnd++
 	}
-	return []editorTextEdit{{Range: editorWireRange(index, pos.Range{Start: start, End: end}), Text: after[start:newEnd]}}
+	return start, end, newEnd
 }
 
 func editorWireBoundary(text string, off int) bool {

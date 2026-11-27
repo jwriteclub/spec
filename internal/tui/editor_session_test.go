@@ -77,6 +77,57 @@ func TestEditorSessionPartialSaveAndDiscard(t *testing.T) {
 	require.Equal(t, other.Text, readFile(t, dir, other.ID))
 }
 
+func TestEditorSessionSaveProposalDrafts(t *testing.T) {
+	for _, dirtyTarget := range []bool{false, true} {
+		name := "automatically saves only clean targets"
+		if dirtyTarget {
+			name = "waits for explicit save when a target is dirty"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := demoRepo(t)
+			p := agentProposal(t, dir, false)
+			s, err := OpenEditorSession(dir, testWorkflow(t, nil))
+			require.NoError(t, err)
+			t.Cleanup(s.Close)
+			main := editorCall(t, s, "document.open", map[string]any{"path": "demo.spec.md"}).(editorDocument)
+			other := editorCall(t, s, "document.open", map[string]any{"path": "other.spec.md"}).(editorDocument)
+			addDraft := func(d editorDocument, note string) editorDocument {
+				s.ws.Docs()[d.ID].Ed.ReplaceAll(d.Text+note, 0)
+				return s.document(s.ws.Docs()[d.ID])
+			}
+			other = addDraft(other, "\nAn unrelated unsaved draft.\n")
+			before := readFile(t, dir, main.ID)
+			otherBefore := readFile(t, dir, other.ID)
+			if dirtyTarget {
+				main = addDraft(main, "\nAn unsaved note in the selected file.\n")
+			}
+			result := editorCall(t, s, "proposal.applyHunks", map[string]any{
+				"proposalId": p.ID, "expectedRevision": p.Revision, "hunks": []int{1, 2}, "saveCleanDrafts": true,
+				"expectedDraftRevisions": map[string]uint64{main.ID: main.Revision, other.ID: other.Revision},
+			}).(map[string]any)
+			docs := result["documents"].([]editorDocumentChange)
+			require.Len(t, docs, 1)
+			require.Equal(t, dirtyTarget, docs[0].Dirty)
+			if dirtyTarget {
+				require.Equal(t, before, readFile(t, dir, main.ID))
+				staged := result["proposal"].(editorProposalView)
+				require.Equal(t, []int{1, 2}, staged.StagedHunks)
+				editorCall(t, s, "proposal.saveDrafts", map[string]any{
+					"proposalId": p.ID, "expectedRevision": staged.Revision,
+					"expectedDraftRevisions": map[string]uint64{main.ID: docs[0].Revision, other.ID: other.Revision},
+				})
+				require.Contains(t, readFile(t, dir, main.ID), "An unsaved note in the selected file.")
+			}
+			stored, err := proposal.NewStore(dir).Load(p.ID)
+			require.NoError(t, err)
+			require.Equal(t, proposal.StatusApplied, stored.Status)
+			require.Contains(t, readFile(t, dir, main.ID), timingNew)
+			require.Equal(t, otherBefore, readFile(t, dir, other.ID))
+			require.True(t, s.document(s.ws.Docs()[other.ID]).Dirty)
+		})
+	}
+}
+
 func TestEditorSessionPollProposalAndRejectStaleSave(t *testing.T) {
 	dir := demoRepo(t)
 	s, err := openEditorSession(dir, testWorkflow(t, nil), true)

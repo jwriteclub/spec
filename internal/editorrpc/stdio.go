@@ -93,7 +93,7 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, root string, wf *wo
 		value any
 		err   *rpcError
 	}
-	answerDone := make(chan mutationResult, 1)
+	jobDone := make(chan mutationResult, 1)
 	var pending *pendingMutation
 	mutations := map[uint64]cachedMutation{}
 	mutationOrder := []uint64{}
@@ -119,7 +119,7 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, root string, wf *wo
 				return nil
 			}
 			return err
-		case result := <-answerDone:
+		case result := <-jobDone:
 			remember(pending.id, pending.fingerprint, result)
 			for _, id := range pending.replies {
 				if err := enc.write(rpcResponse{JSONRPC: "2.0", ID: id, Result: result.value, Error: result.err}); err != nil {
@@ -182,7 +182,8 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, root string, wf *wo
 					sess = opened
 					sessionID = randomID()
 					initialized = true
-					return map[string]any{"protocolVersion": ProtocolVersion, "specVersion": releaseVersion(), "sessionId": sessionID, "root": opened.Root(), "positionEncoding": "utf-16", "capabilities": []string{}}, nil, false
+					return map[string]any{"protocolVersion": ProtocolVersion, "specVersion": releaseVersion(), "sessionId": sessionID, "root": opened.Root(), "positionEncoding": "utf-16",
+						"capabilities": []string{"check.run", "proposal.preview", "document.reading", "proposal.recheck", "commit.create", "proposal.saveDrafts"}}, nil, false
 				}
 				if !initialized {
 					return nil, specError("not_initialized", "initialize must be the first request", nil), false
@@ -238,12 +239,12 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, root string, wf *wo
 					}
 					highestMutation = id
 					params, _ = json.Marshal(m)
-					if req.Method == "proposal.answer" {
+					if req.Method == "proposal.answer" || req.Method == "check.run" || req.Method == "proposal.recheck" || req.Method == "commit.create" || req.Method == "commit.draft" {
 						pending = &pendingMutation{id: id, fingerprint: fingerprint, replies: []json.RawMessage{req.ID}}
-						go func() {
-							v, e := sess.Call(ctx, "proposal.answer", params)
-							answerDone <- mutationResult{value: v, err: toRPCError(e)}
-						}()
+						go func(method string, params json.RawMessage) {
+							v, e := sess.Call(ctx, method, params)
+							jobDone <- mutationResult{value: v, err: toRPCError(e)}
+						}(req.Method, params)
 						replyLater = true
 						return nil, nil, false
 					}
@@ -292,7 +293,7 @@ func specError(code, message string, data any) *rpcError {
 }
 func mutationMethod(s string) bool {
 	switch s {
-	case "document.edit", "document.undo", "document.redo", "document.save", "document.discard", "proposal.applyHunks", "proposal.answer", "proposal.reject":
+	case "document.edit", "document.undo", "document.redo", "document.save", "document.discard", "proposal.applyHunks", "proposal.saveDrafts", "proposal.answer", "proposal.reject", "proposal.recheck", "check.run", "commit.create", "commit.draft":
 		return true
 	}
 	return false

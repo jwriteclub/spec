@@ -20,17 +20,19 @@ import (
 )
 
 type editorProposalSummary struct {
-	ID       string `json:"id"`
-	Revision int    `json:"revision"`
-	Summary  string `json:"summary"`
-	Kind     string `json:"kind"`
-	Status   string `json:"status"`
+	ID         string `json:"id"`
+	Revision   int    `json:"revision"`
+	Summary    string `json:"summary"`
+	Kind       string `json:"kind"`
+	Status     string `json:"status"`
+	SourceKind string `json:"sourceKind"`
 }
 
 type editorProposalView struct {
 	*proposal.Proposal
 	Revision         int      `json:"revision"`
 	AvailableActions []string `json:"availableActions"`
+	AcceptBlocked    string   `json:"acceptBlocked,omitempty"`
 	StagedHunks      []int    `json:"stagedHunks"`
 	Sequence         uint64   `json:"sequence"`
 }
@@ -110,19 +112,62 @@ func (s *EditorSession) proposalView(p *proposal.Proposal) editorProposalView {
 	p.Normalize()
 	staged := s.stagedOn(p)
 	actions := []string{}
+	blocked := ""
 	if p.Status == proposal.StatusPending {
-		if len(reviewHunks(p)) > 0 && workflow.CheckReady(p) == nil {
+		check := workflow.CheckReady(p)
+		if check != nil {
+			blocked = check.Message
+		}
+		if len(reviewHunks(p)) > 0 && check == nil {
 			actions = append(actions, "applyHunks")
 		}
-		if answerable(p) && len(p.Questions) > 0 && workflow.CheckReady(p) == nil {
+		if answerable(p) && len(p.Questions) > 0 && check == nil {
 			actions = append(actions, "answer")
+		}
+		if recheckable(p, staged) {
+			actions = append(actions, "recheck")
 		}
 		actions = append(actions, "reject")
 	}
 	if staged == nil {
 		staged = []int{}
 	}
-	return editorProposalView{Proposal: p, Revision: p.Revision, AvailableActions: actions, StagedHunks: staged, Sequence: s.sequence}
+	return editorProposalView{Proposal: p, Revision: p.Revision, AvailableActions: actions, AcceptBlocked: blocked,
+		StagedHunks: staged, Sequence: s.sequence}
+}
+
+func recheckable(p *proposal.Proposal, staged []int) bool {
+	return p.Primary != nil && (p.CheckState == "failed" || p.StalePrimary != nil) &&
+		p.CheckState != "queued" && p.CheckState != "running" && len(staged) == 0 &&
+		(p.Decision == nil || len(p.Decision.Applied) == 0)
+}
+
+func (s *EditorSession) recheckProposal(ctx context.Context, args editorParams) (any, *EditorError) {
+	p, e := s.loadReviewed(args)
+	if e != nil {
+		return nil, e
+	}
+	if !recheckable(p, s.stagedOn(p)) {
+		return nil, editorError("action_unavailable", "This proposal is not ready to recheck", nil)
+	}
+	if e := s.checkReady(); e != nil {
+		return nil, e
+	}
+	proj := s.ws.Project
+	s.jobs[p.ID] = "proposal.recheck"
+	s.event(nil, []string{p.ID})
+	s.mu.Unlock()
+	checked, failure := s.wf.RecheckPublished(ctx, proj, p.ID, false, nil, nil)
+	s.mu.Lock()
+	delete(s.jobs, p.ID)
+	if s.closed {
+		return nil, editorError("session_closed", "The editor closed while rechecking the proposal", nil)
+	}
+	s.event(nil, []string{p.ID})
+	if failure != nil {
+		return nil, editorWorkflowError(failure)
+	}
+	return s.proposalView(checked), nil
 }
 
 func (s *EditorSession) loadReviewed(p editorParams) (*proposal.Proposal, *EditorError) {
@@ -161,6 +206,9 @@ func (s *EditorSession) changeProposal(ctx context.Context, method string, args 
 	}
 	if method == "proposal.applyHunks" {
 		return s.stageProposal(ctx, lock, p, args)
+	}
+	if method == "proposal.saveDrafts" {
+		return s.saveStagedProposal(lock, p, args)
 	}
 	reason := strings.TrimSpace(args.Reason)
 	if reason == "" {
@@ -213,6 +261,7 @@ func (s *EditorSession) stageProposal(ctx context.Context, lock *project.Lock, p
 		changes       []editorTextEdit
 	}
 	var files []stagedFile
+	clean := true
 	for _, fe := range prepared.Edits {
 		if e := s.validateAffectedDraft(fe.Path, args.ExpectedDraftRevisions[fe.Path]); e != nil {
 			return nil, e
@@ -228,6 +277,9 @@ func (s *EditorSession) stageProposal(ctx context.Context, lock *project.Lock, p
 		if err != nil {
 			return nil, editorIOError(err)
 		}
+		if string(fe.Snapshot) != string(after) && d.Ed.Buffer().Dirty() {
+			clean = false
+		}
 		files = append(files, stagedFile{d, string(fe.Snapshot), string(after), draftRevision(d),
 			editorSpliceChanges(fe, string(after))})
 	}
@@ -237,6 +289,7 @@ func (s *EditorSession) stageProposal(ctx context.Context, lock *project.Lock, p
 	whole := len(hunks) == len(available) && len(p.Questions) == 0 && len(p.Notes) == 0
 	staged := &bufferedApply{seen: p, decision: decision, whole: whole, edits: map[string]uint64{}}
 	ids := []string{}
+	var drafts []*Doc
 	for _, f := range files {
 		f.d.Ed.ReplaceAll(f.after, 0)
 		path := f.d.Ed.Path()
@@ -244,6 +297,7 @@ func (s *EditorSession) stageProposal(ctx context.Context, lock *project.Lock, p
 			ids = append(ids, path)
 			if f.d.Ed.Buffer().Dirty() {
 				staged.edits[path] = f.d.Ed.Buffer().StateID()
+				drafts = append(drafts, f.d)
 			}
 		}
 	}
@@ -255,8 +309,16 @@ func (s *EditorSession) stageProposal(ctx context.Context, lock *project.Lock, p
 			receipts = append(receipts, s.recordLanded(lock, p.ID, "", []*bufferedApply{staged}))
 		}
 	}
+	var saveError string
+	if args.SaveCleanDrafts && clean && len(drafts) > 0 {
+		saved, failure := s.saveProposalFiles(lock, drafts)
+		if failure != nil {
+			saveError = failure.Message
+		}
+		receipts = append(receipts, saved...)
+	}
 	s.ws.Reparse()
-	s.event(ids, []string{p.ID})
+	s.event(ids, receiptProposalIDs(receipts, p.ID))
 	documents := []editorDocumentChange{}
 	for _, f := range files {
 		if f.before != f.after {
@@ -268,7 +330,81 @@ func (s *EditorSession) stageProposal(ctx context.Context, lock *project.Lock, p
 		p = fresh
 	}
 	return map[string]any{"documents": documents, "proposal": s.proposalView(p), "applied": prepared.Applied,
-		"failed": prepared.Failed, "decisions": receipts, "sequence": s.sequence}, nil
+		"failed": prepared.Failed, "decisions": receipts, "saveError": saveError, "sequence": s.sequence}, nil
+}
+
+func (s *EditorSession) saveStagedProposal(lock *project.Lock, p *proposal.Proposal, args editorParams) (any, *EditorError) {
+	s.pruneStaged()
+	var paths []string
+	for _, a := range s.staged {
+		if a.seen.ID == p.ID && a.seen.Revision == p.Revision && s.ws.inBuffers(a) {
+			for path := range a.edits {
+				paths = append(paths, path)
+			}
+		}
+	}
+	slices.Sort(paths)
+	paths = slices.Compact(paths)
+	if len(paths) == 0 {
+		return nil, editorError("action_unavailable", "There are no affected drafts to save for this proposal", nil)
+	}
+	drafts := make([]*Doc, 0, len(paths))
+	for _, path := range paths {
+		if e := s.validateAffectedDraft(path, args.ExpectedDraftRevisions[path]); e != nil {
+			return nil, e
+		}
+		drafts = append(drafts, s.ws.Docs()[path])
+	}
+	receipts, e := s.saveProposalFiles(lock, drafts)
+	if e != nil {
+		return nil, e
+	}
+	s.event(paths, receiptProposalIDs(receipts, p.ID))
+	documents := make([]editorDocument, 0, len(drafts))
+	for _, d := range drafts {
+		documents = append(documents, s.document(d))
+	}
+	if fresh, failure := s.wf.LoadProposal(s.root, p.ID); failure == nil {
+		p = fresh
+	}
+	return map[string]any{"documents": documents, "proposal": s.proposalView(p), "applied": []int{},
+		"failed": []proposal.Failure{}, "decisions": receipts, "sequence": s.sequence}, nil
+}
+
+func (s *EditorSession) saveProposalFiles(lock *project.Lock, drafts []*Doc) ([]editorReceipt, *EditorError) {
+	edits := make([]edit.FileEdit, 0, len(drafts))
+	for _, d := range drafts {
+		if e := s.checkDisk(d); e != nil {
+			return nil, e
+		}
+		edits = append(edits, edit.FileEdit{Path: d.Ed.Path(), Snapshot: d.Disk, Splices: []edit.Splice{{
+			Range: pos.Range{End: len(d.Disk)}, Old: string(d.Disk), New: string(d.Ed.Buffer().Bytes()),
+		}}})
+	}
+	plan, err := edit.NewPlan(s.root, edits)
+	if err != nil {
+		return nil, editorIOError(err)
+	}
+	if err := plan.Commit(); err != nil {
+		return nil, editorIOError(err)
+	}
+	for _, d := range drafts {
+		s.ws.saved(d, bytes.Clone(d.Ed.Buffer().Bytes()))
+	}
+	receipts := []editorReceipt{}
+	for _, d := range drafts {
+		receipts = append(receipts, s.recordDraftSave(lock, d.Ed.Path())...)
+	}
+	return receipts, nil
+}
+
+func receiptProposalIDs(receipts []editorReceipt, ids ...string) []string {
+	for _, r := range receipts {
+		if !slices.Contains(ids, r.ProposalID) {
+			ids = append(ids, r.ProposalID)
+		}
+	}
+	return ids
 }
 
 func (s *EditorSession) validateAffectedDraft(path string, expected uint64) *EditorError {
@@ -327,30 +463,36 @@ func (s *EditorSession) save(d *Doc) (any, *EditorError) {
 	written := dirty && !bytes.Equal(d.Ed.Buffer().Bytes(), d.Disk)
 	path := d.Ed.Path()
 	receipts := []editorReceipt{}
-	proposalIDs := []string{}
 	if dirty {
 		if _, err := s.ws.saveLocked(d, false); err != nil {
 			return nil, editorIOError(err)
 		}
-		s.pruneStaged()
-		landed := map[string][]*bufferedApply{}
-		for _, a := range s.ws.landedApplies(path, s.staged) {
-			if !slices.Contains(proposalIDs, a.seen.ID) {
-				proposalIDs = append(proposalIDs, a.seen.ID)
-			}
-			landed[a.seen.ID] = append(landed[a.seen.ID], a)
-		}
-		for _, id := range proposalIDs {
-			receipts = append(receipts, s.recordLanded(lock, id, path, landed[id]))
-		}
+		receipts = s.recordDraftSave(lock, path)
 	}
-	s.event([]string{path}, proposalIDs)
+	s.event([]string{path}, receiptProposalIDs(receipts))
 	return struct {
 		editorDocument
 		Written   bool            `json:"written"`
 		Decisions []editorReceipt `json:"decisions"`
 		Sequence  uint64          `json:"sequence"`
 	}{s.document(d), written, receipts, s.sequence}, nil
+}
+
+func (s *EditorSession) recordDraftSave(lock *project.Lock, path string) []editorReceipt {
+	s.pruneStaged()
+	landed := map[string][]*bufferedApply{}
+	var ids []string
+	for _, a := range s.ws.landedApplies(path, s.staged) {
+		if _, exists := landed[a.seen.ID]; !exists {
+			ids = append(ids, a.seen.ID)
+		}
+		landed[a.seen.ID] = append(landed[a.seen.ID], a)
+	}
+	receipts := make([]editorReceipt, 0, len(ids))
+	for _, id := range ids {
+		receipts = append(receipts, s.recordLanded(lock, id, path, landed[id]))
+	}
+	return receipts
 }
 
 func (s *EditorSession) recordLanded(lock *project.Lock, id, path string, landed []*bufferedApply) editorReceipt {
