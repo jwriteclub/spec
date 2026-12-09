@@ -77,6 +77,8 @@ Exit 1 (`data` is null unless stated):
 - `bad_change`: `change`/`propose`: the new text does not define exactly that anchor, or an edit
   cannot be restored or applied; nothing was written.
 - `name_exists`: also `change --add` of a defined name.
+- `proposal_preview_changed`: the saved anchor changes or HEAD moved after the editor previewed a proposal.
+  Refresh the preview and review the changes again before filing.
 - `wrong_command`: the command does not fit its target: `change --tla` naming a spec file (spec
   edits go by anchor: `change NAME` or `propose NAME`), or `propose`/`change NAME` naming a TLA+ model
   (use `change --tla PATH --body-file F`; `propose` would revert uncommitted model edits). Nothing

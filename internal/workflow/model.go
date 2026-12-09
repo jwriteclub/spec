@@ -259,8 +259,8 @@ func (w *Workflow) checkModelChange(ctx context.Context, loaded *project.Loaded,
 }
 
 // messagePlace matches a place written into a checker's message, as SANY
-// writes "at line 5, column 1".
-var messagePlace = regexp.MustCompile(`\bline \d+(, column \d+)?`)
+// writes "at line 5, column 1" or "line 5, col 1 to line 5, col 9 of module M".
+var messagePlace = regexp.MustCompile(`\bline \d+(, col(umn)? \d+)?`)
 
 // NewModelErrors returns the errors of after that before does not have (as
 // many times), compared by path and message: positions move with the edit,

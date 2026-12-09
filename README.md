@@ -41,6 +41,9 @@ collaboratively edit specs with you.
 There are [detailed installation instructions](docs/install.md) and [complete setup instructions for manually configuring
 a project for spec](docs/setup.md).
 
+The native Paseo plugin uses [Spec's editor protocol](docs/editor-protocol.md). Install the plugin and a compatible
+`spec` executable on the Paseo daemon host to edit and review proposals from a workspace tab.
+
 ### Platform Support
 
 `spec` works on macOS, Linux and Windows (-ish, it's not very well tested on Windows, yes). It

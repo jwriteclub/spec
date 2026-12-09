@@ -115,6 +115,8 @@ type ProposeRequest struct {
 	// (they are not restored).
 	AutoApprove bool
 	Full        bool
+	// Preview guards an interactive filing against changes since its preview.
+	Preview string
 	// OnStage, when set, hears each cascade stage of each anchor start and
 	// end, on the calling goroutine.
 	OnStage func(StageEvent)
@@ -178,6 +180,9 @@ func (w *Workflow) Propose(ctx context.Context, proj *project.Project, req Propo
 		return nil, NoBaseline(b)
 	}
 	d := baseline.Compare(b.Spec, work)
+	if req.Preview != "" && proposalPreviewRevision(b, work, d) != req.Preview {
+		return nil, fail(ExitFail, "proposal_preview_changed", "The saved changes have changed. Preview the proposal again.")
+	}
 	for _, sk := range d.Skipped {
 		if len(want) == 0 || want[sk.Name] {
 			return nil, fail(ExitCheck, "lint_errors", "$%s is defined more than once, so its change cannot be detected; give it one definition first (spec lint)", sk.Name)
@@ -333,6 +338,18 @@ func (w *Workflow) Propose(ctx context.Context, proj *project.Project, req Propo
 		for _, pe := range edits {
 			if req.AutoApprove && Eligible(of[pe]) {
 				pe.primary.InWorktree = true
+			}
+		}
+		if req.Preview != "" {
+			current, e := w.LoadBaseline(proj, baseline.Source{}, false)
+			if e != nil {
+				return nil, e
+			}
+			if current.State != b.State || current.Commit != b.Commit {
+				return nil, fail(ExitFail, "proposal_preview_changed", "HEAD has changed. Preview the proposal again.")
+			}
+			if ctx.Err() != nil {
+				return nil, fail(ExitFail, "cancelled", "cancelled before filing the proposal")
 			}
 		}
 		if e := w.writeRestore(root, keepEdits, ps); e != nil {

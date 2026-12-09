@@ -131,6 +131,12 @@ func (s *commitScreen) onDraft(a *App, m draftMsg) {
 // left open are not in the commit, so not in the input: a draft once
 // listed "Fix ..." bullets for them.
 func (s *commitScreen) draftInput(a *App) inferprompt.CommitInput {
+	in := commitDraftInput(s.head, s.cur, s.selectedChanges())
+	in.Accepted = append(in.Accepted, a.side.state.Accepted...)
+	return in
+}
+
+func commitDraftInput(head, current *mdspec.Spec, changes []workflow.Change) inferprompt.CommitInput {
 	var in inferprompt.CommitInput
 	text := func(sp *mdspec.Spec, name string) string {
 		if sp == nil {
@@ -146,33 +152,33 @@ func (s *commitScreen) draftInput(a *App) inferprompt.CommitInput {
 		}
 		return f.Text(as[0].BodyRange)
 	}
-	for _, c := range s.selectedChanges() {
+	for _, c := range changes {
 		if c.Whole() {
 			in.Changes = append(in.Changes, inferprompt.CommitChange{What: c.Label(), Words: c.WholeLines(20)})
 			continue
 		}
 		if !c.Prose() {
 			for _, x := range c.Anchors {
-				what, before := fmt.Sprintf("%s %s %s", x.Kind, x.Name, x.Status), text(s.head, x.Name)
+				what, before := fmt.Sprintf("%s %s %s", x.Kind, x.Name, x.Status), text(head, x.Name)
 				if x.OldName != "" {
-					what, before = fmt.Sprintf("%s %s renamed from %s", x.Kind, x.Name, x.OldName), text(s.head, x.OldName)
+					what, before = fmt.Sprintf("%s %s renamed from %s", x.Kind, x.Name, x.OldName), text(head, x.OldName)
 					if in.Renames == nil {
 						in.Renames = map[string]string{}
 					}
 					in.Renames[x.OldName] = x.Name
 				}
-				in.Changes = append(in.Changes, inferprompt.CommitChange{What: what, Before: before, After: text(s.cur, x.Name)})
+				in.Changes = append(in.Changes, inferprompt.CommitChange{What: what, Before: before, After: text(current, x.Name)})
 			}
 			continue
 		}
 		cc := inferprompt.CommitChange{What: "prose in " + c.File}
 		var old, cur string
-		if s.head != nil {
-			if f := s.head.File(c.File); f != nil {
+		if head != nil {
+			if f := head.File(c.File); f != nil {
 				old = string(f.Source())
 			}
 		}
-		cf := s.cur.File(c.File)
+		cf := current.File(c.File)
 		if cf != nil {
 			cur = string(cf.Source())
 		}
@@ -187,7 +193,6 @@ func (s *commitScreen) draftInput(a *App) inferprompt.CommitInput {
 		cc.Reformat = len(cc.Words) == 0
 		in.Changes = append(in.Changes, cc)
 	}
-	in.Accepted = append(in.Accepted, a.side.state.Accepted...)
 	return in
 }
 
@@ -337,11 +342,15 @@ func (s *commitScreen) message(a *App) string {
 // template is the message made without a model: the ticked changes'
 // verbs and names, then the accepted suggestions' reasons.
 func (s *commitScreen) template(a *App) string {
+	return commitTemplate(s.selectedChanges(), a.side.state.Accepted)
+}
+
+func commitTemplate(changes []workflow.Change, accepted []string) string {
 	var order []string
 	names := map[string][]string{}
 	prose := false
 	var files []string
-	for _, c := range s.selectedChanges() {
+	for _, c := range changes {
 		if c.Whole() {
 			files = append(files, c.File)
 			continue
@@ -375,9 +384,9 @@ func (s *commitScreen) template(a *App) string {
 		return ""
 	}
 	msg := "spec: " + strings.Join(parts, "; ")
-	if acc := a.side.state.Accepted; len(acc) > 0 {
+	if len(accepted) > 0 {
 		msg += "\n"
-		for _, x := range acc {
+		for _, x := range accepted {
 			msg += "\n- " + x
 		}
 	}

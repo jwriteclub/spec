@@ -581,6 +581,31 @@ func CommitTrailers(proj *project.Project, head, cur *mdspec.Spec, sel []Change)
 	return bc.trailers, nil
 }
 
+// ReviewCommit returns the patch and trailers of the exact selected content.
+func ReviewCommit(proj *project.Project, head, cur *mdspec.Spec, sel []Change) (string, []string, error) {
+	bc, err := buildCommit(proj, head, cur, sel)
+	if err != nil {
+		return "", nil, err
+	}
+	otherBefore := map[string]string{}
+	for _, c := range sel {
+		if c.Whole() {
+			otherBefore[c.File] = c.head
+		}
+	}
+	var diff strings.Builder
+	for _, path := range bc.paths {
+		old := otherBefore[path]
+		if head != nil {
+			if file := head.File(path); file != nil {
+				old = string(file.Source())
+			}
+		}
+		diff.WriteString(udiff.Unified("a/"+path, "b/"+path, old, bc.contents[path]))
+	}
+	return diff.String(), bc.trailers, nil
+}
+
 // builtCommit is the content of a commit of some changes.
 type builtCommit struct {
 	// paths are the files it touches, in project order.

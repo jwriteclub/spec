@@ -199,15 +199,7 @@ func (s *session) runAnswer(id, answer string, n int, by string, other bool) *ou
 		return fromWF(e)
 	}
 	defer func() { _ = lock.Release() }()
-	if err := s.store(root).Create(np); err != nil {
-		return internalErr(err)
-	}
-	if _, e := wf.RejectLocked(lock, root, id, "superseded by rethink "+np.ID, byOr(by)); e != nil {
-		// The old check was decided meanwhile (or recovery is pending): do not
-		// leave the new check pending beside a failed command.
-		if err := s.store(root).Remove(np.ID); err != nil && !errors.Is(err, proposal.ErrNotFound) {
-			lg.WithError(err).Warn("cannot remove " + np.ID + " after a failed supersede")
-		}
+	if e := wf.FileRethinkLocked(lock, root, id, np, byOr(by)); e != nil {
 		return fromWF(e)
 	}
 	return &outcome{data: proposalData{Proposal: np}, human: renderProposal(np) + "supersedes " + id + "\n"}
