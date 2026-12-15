@@ -38,7 +38,7 @@ func TestScenarioOpenRouterSetupSelectors(t *testing.T) {
 	s.Press("down", "enter")
 	s.ExpectText("Choose the triage model")
 	s.ExpectText("GLM 5.3, low effort · z-ai/glm-5.3")
-	s.ExpectText("DeepSeek V4.1 Flash, low effort · deepseek/deepseek-v4.1-flash-1017")
+	s.ExpectText("DeepSeek V4.1 Flash 1214, low effort · deepseek/deepseek-v4.1-flash-1214")
 	s.ExpectText("Qwen3.8 27B on Cerebras, low effort · qwen/qwen3.8-27b")
 	s.Press("down", "down", "down", "down", "enter")
 	s.Type("vendor/triage-1")
@@ -47,7 +47,7 @@ func TestScenarioOpenRouterSetupSelectors(t *testing.T) {
 	// The check picker offers the recommended list beside Keep existing.
 	s.Press("down", "enter")
 	s.ExpectText("Choose the inference (check) model")
-	s.ExpectText("DeepSeek V4.1 Flash on Fireworks ultrafast")
+	s.ExpectText("DeepSeek V4.1 Flash 1017 on Fireworks ultrafast")
 	s.Press("esc")
 
 	s.Press("down", "down", "enter")

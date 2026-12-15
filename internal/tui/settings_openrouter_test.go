@@ -79,7 +79,7 @@ func TestOpenRouterSetupStagesAllThreeRoles(t *testing.T) {
 	assert.Equal(t, config.KindOpenAI, check.Kind)
 	assert.Equal(t, config.OpenRouterBaseURL, check.BaseURL)
 	assert.Equal(t, "OPENROUTER_API_KEY", check.APIKeyEnv)
-	assert.Equal(t, "deepseek/deepseek-v4.1-flash-1017", check.Model)
+	assert.Equal(t, "deepseek/deepseek-v4.1-flash-1214", check.Model)
 	assert.True(t, check.JSONMode, "DeepSeek keeps thinking on with json_mode")
 	assert.Equal(t, map[string]any{"effort": "low"}, check.Extra["reasoning"])
 	assert.Equal(t, 1800, check.Timeout)
@@ -265,7 +265,7 @@ func TestOpenRouterModelsTable(t *testing.T) {
 	assert.Equal(t, "typesafe/jev-1.14", gates[0].Model)
 	assert.Equal(t, "google/gemini-decision-1", gates[1].Model)
 	assert.Equal(t, "thinkingmachines/inkling-2-small", config.OpenRouterChoices(config.RoleTriage)[0].Model)
-	assert.Equal(t, "deepseek/deepseek-v4.1-flash-1017", config.OpenRouterChoices(config.RoleCheck)[0].Model)
+	assert.Equal(t, "deepseek/deepseek-v4.1-flash-1214", config.OpenRouterChoices(config.RoleCheck)[0].Model)
 	// Provider must hand out copies: editing a staged table cannot change the table.
 	p := config.OpenRouterChoices(config.RoleCheck)[0].Provider()
 	p["extra"].(map[string]any)["reasoning"] = "changed"
