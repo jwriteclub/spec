@@ -58,7 +58,7 @@ low-priced endpoints serve it so far. DeepSeek's own `deepseek-flash` alias alre
 `deepseek-flash` config moved without any change. In a first pass, Cloudflare's 1017 failed some requests with
 HTTP 502; all of them succeeded when retried.
 
-The table below is the 5 November comparison of all check models. Its DeepSeek rows are 1017.
+The table below is the 5 November comparison of all check models. Its DeepSeek rows ran on 1017, when `deepseek-flash` pointed to it.
 
 Holdout, 22 cases, 2 runs each, run 5 November 2026.
 
@@ -100,10 +100,11 @@ Notes on the rows:
 
 ### What we use
 
-DeepSeek V4.1 Flash 1214 at low effort (`extra = { reasoning_effort = "low" }`), as `deepseek-flash` on
-DeepSeek's API or `deepseek/deepseek-v4.1-flash-1214` on OpenRouter. It found 98-99% of planted issues with a
+DeepSeek V4.1 Flash 1214 at low effort: `deepseek-flash` on DeepSeek's API with
+`extra = { reasoning_effort = "low" }`, or `deepseek/deepseek-v4.1-flash-1214` on OpenRouter with
+`extra = { reasoning = { effort = "low" } }`. It found 98-99% of planted issues with a
 false alarm on at most 2% of clean specs, at about 25 s and under a cent per check. High effort found about the
-same in twice the time.
+same and took 1.6 to 2 times as long.
 On a Claude subscription, use
 Sonnet at medium effort: nearly the same recall and no false alarms, in 12 s. On a ChatGPT subscription,
 GPT-6.1 Sol finds the most, but expect a false alarm on about one clean spec in five. We do not recommend
