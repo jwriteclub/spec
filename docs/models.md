@@ -3,7 +3,7 @@
 
 # Choosing models
 
-These numbers come from our own testing between 30 October and 26 November 2026, on a small corpus of spec
+These numbers come from our own testing between 30 October and 15 December 2026, on a small corpus of spec
 edits with known answers. An automated, reproducible harness is planned. Results vary by spec, and with
 two runs per case, differences of a few points are noise.
 
@@ -36,6 +36,29 @@ independent judge agreed on 310 of 310 issue matches and on 218 of 220 false-pos
 - **Median** is wall seconds per run.
 
 ## Check
+
+DeepSeek shipped a new build of V4.1 Flash, 1214, in December 2026. We ran it against the previous build,
+1017, on 15 December 2026, at low effort, with each build pinned by its dated id on two routes. Unlike the
+other tables here, this one covers the full corpus (64 cases, dev and holdout), 2 runs each: on the holdout
+alone both builds found nearly everything (98-100% recall), so the holdout cannot separate them.
+
+| Model | Route | Recall | All found | False alarm | Median | Cost per run |
+|---|---|---:|---:|---:|---:|---:|
+| DeepSeek V4.1 Flash 1214 (`deepseek/deepseek-v4.1-flash-1214`) | OpenRouter | 99% | 99% | 2% | 24 s | $0.0043 |
+| DeepSeek V4.1 Flash 1017 (`deepseek/deepseek-v4.1-flash-1017`) | OpenRouter | 98% | 96% | 4% | 36 s | $0.0029 |
+| DeepSeek V4.1 Flash 1214 (`@cf/deepseek-ai/deepseek-v4.1-flash-1214`) | Cloudflare Workers AI | 99% | 99% | 0% | 42 s | not reported [3] |
+| DeepSeek V4.1 Flash 1017 (`@cf/deepseek-ai/deepseek-v4.1-flash-1017`) | Cloudflare Workers AI | 98% | 97% | 9% | 80 s | not reported [3] |
+| DeepSeek V4.1 Flash (`deepseek-flash`, now 1214) | DeepSeek API | 98% | 96% | 0% | 24 s | not reported [1] |
+
+Over the full corpus 1214 was at least as accurate as 1017 on both routes, raised fewer false alarms, and took
+about a third less time on OpenRouter and half the time on Cloudflare. Recall differs by a point, which is
+within noise at two runs per case; the clearer gap is false positives. On the holdout alone, 1214 on OpenRouter
+had one false alarm in 18 clean-case runs and 1017 none, so the false-alarm gap is not uniform. On OpenRouter 1214 cost about 45% more per run, because fewer
+low-priced endpoints serve it so far. DeepSeek's own `deepseek-flash` alias already points to 1214, so a
+`deepseek-flash` config moved without any change. In a first pass, Cloudflare's 1017 failed some requests with
+HTTP 502; all of them succeeded when retried.
+
+The table below is the 5 November comparison of all check models. Its DeepSeek rows ran on 1017, when `deepseek-flash` pointed to it.
 
 Holdout, 22 cases, 2 runs each, run 5 November 2026.
 
@@ -77,9 +100,12 @@ Notes on the rows:
 
 ### What we use
 
-DeepSeek V4.1 Flash at low effort (`extra = { reasoning_effort = "low" }`). It found 98-100% of planted
-issues across two passes with few false alarms, at about 40 s and under a cent per edit check. High effort
-found no more. On a Claude subscription, use
+DeepSeek V4.1 Flash 1214 at low effort: `deepseek-flash` on DeepSeek's API with
+`extra = { reasoning_effort = "low" }`, or `deepseek/deepseek-v4.1-flash-1214` on OpenRouter with
+`extra = { reasoning = { effort = "low" } }`. It found 98-99% of planted issues with a
+false alarm on at most 2% of clean specs, at about 25 s and under a cent per check. High effort found about the
+same and took 1.6 to 2 times as long.
+On a Claude subscription, use
 Sonnet at medium effort: nearly the same recall and no false alarms, in 12 s. On a ChatGPT subscription,
 GPT-6.1 Sol finds the most, but expect a false alarm on about one clean spec in five. We do not recommend
 GPT-6 Luna or either GLM model as the check model.
@@ -178,8 +204,11 @@ Inkling 2 Small at low effort on Cloudflare Workers AI. It passed every problem 
 latency (p95 4.2 s, worst 5.1 s). GLM 5.3 at low effort is the fallback: the same accuracy, a longer tail (p95
 5.9 s), on the same Cloudflare account. On OpenRouter, `spec ui` offers Inkling 2 Small
 (`thinkingmachines/inkling-2-small`) first; it has not been measured on that route. DeepSeek V4.1 Flash at low
-effort is accurate but too slow for triage. Qwen3.8-27B on Cerebras was fast on the earlier set but costs
-about 19 times as much per call and needs `json_mode = false`. We do not recommend gpt-oss-120b for triage.
+effort is accurate but too slow for triage. Its 1214 build, measured the same way through OpenRouter on 15
+December 2026, matched 1017's accuracy (16/16 problems, 0/5 editorial, 1/10 harmless edits sent on) at p50 3.0
+s and p95 9.2 s, against 4.5 s and 16.9 s for 1017: faster, but still twice Inkling's tail. Qwen3.8-27B on
+Cerebras was fast on the earlier set but costs about 19 times as much per call and needs `json_mode = false`.
+We do not recommend gpt-oss-120b for triage.
 
 ## One spec, three planted issues
 

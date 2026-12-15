@@ -292,11 +292,12 @@ from a short list of recommended models or any model id you paste:
 
 - Gate: `typesafe/jev-1.14` (default) or `morph/reflex`.
 - Triage: `thinkingmachines/inkling-2-small` at effort low (default), `z-ai/glm-5.3` at low,
-  `deepseek/deepseek-v4.1-flash-1017` at low, or `qwen/qwen3.8-27b` pinned to Cerebras (no JSON
+  `deepseek/deepseek-v4.1-flash-1214` at low, or `qwen/qwen3.8-27b` pinned to Cerebras (no JSON
   mode there).
-- Check: `deepseek/deepseek-v4.1-flash-1017` at effort low (default), the same model pinned to
-  OpenRouter's `fireworks/ultrafast` endpoint (faster and dearer, with no fallback), `z-ai/glm-5.3`
-  at low, or `qwen/qwen3.8-27b` on Cerebras at medium.
+- Check: `deepseek/deepseek-v4.1-flash-1214` at effort low (default), the previous build
+  `deepseek/deepseek-v4.1-flash-1017` pinned to OpenRouter's `fireworks/ultrafast` endpoint (faster
+  and dearer, with no fallback; 1214 has no such endpoint yet), `z-ai/glm-5.3` at low, or
+  `qwen/qwen3.8-27b` on Cerebras at medium.
 
 Each role gets its own connection (`openrouter-gate`, `openrouter-triage`, `openrouter`), so one
 model's settings, such as an endpoint pin, never reach another. They all name `OPENROUTER_API_KEY`,
@@ -567,12 +568,14 @@ entry's number and the first lines of the request: the entry to write next.
     api_key_env = "DEEPSEEK_API_KEY"
     json_mode = true
 
-Leave DeepSeek's thinking on with `json_mode`: with `extra = { thinking = { type = "disabled" } }`
-its JSON replies came back malformed in testing.
+`deepseek-flash` is DeepSeek's alias for its latest Flash build (DeepSeek V4.1 Flash 1214 since
+December 2026), so it moves when DeepSeek ships a new one. Leave DeepSeek's thinking on with
+`json_mode`: with `extra = { thinking = { type = "disabled" } }` its JSON replies came back
+malformed in testing.
 
     [providers.openrouter]                       # OpenRouter
     base_url = "https://openrouter.ai/api/v1"
-    model = "deepseek/deepseek-v4.1-flash-1017"
+    model = "deepseek/deepseek-v4.1-flash-1214"
     triage_model = "thinkingmachines/inkling-2-small"
     api_key_env = "OPENROUTER_API_KEY"
     json_mode = true
