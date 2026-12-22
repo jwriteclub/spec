@@ -175,7 +175,13 @@ func TestRecordSession(t *testing.T) {
 
 	rec, err := recording.Load(recDir)
 	require.NoError(t, err)
-	assert.Equal(t, meta, rec.Meta)
+	// JSON keeps the instant, not the *time.Location: on a host whose
+	// local zone is UTC the loaded times are in time.UTC, not time.Local.
+	assert.True(t, meta.Start.Equal(rec.Meta.Start), "start %v, loaded %v", meta.Start, rec.Meta.Start)
+	assert.True(t, meta.End.Equal(rec.Meta.End), "end %v, loaded %v", meta.End, rec.Meta.End)
+	loaded := rec.Meta
+	loaded.Start, loaded.End = meta.Start, meta.End
+	assert.Equal(t, meta, loaded)
 	assert.Equal(t, 140, rec.Meta.Cols)
 	assert.Equal(t, 4, rec.Meta.ModelCalls)
 	assert.Equal(t, len(rec.Events), rec.Meta.Events)
