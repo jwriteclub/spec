@@ -245,7 +245,10 @@ func marshal(t *testing.T, v any) []byte {
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
 	require.NoError(t, enc.Encode(v))
-	return buf.Bytes()
+	// Go 1.26 escapes invalid UTF-8 as \ufffd and Go 1.27 writes the
+	// replacement character itself. Spell it the first way so the golden
+	// files match under either toolchain.
+	return bytes.ReplaceAll(buf.Bytes(), []byte(string(rune(0xFFFD))), []byte(`\ufffd`))
 }
 
 // TestGoldenEdge parses every testdata/edge/*.spec.md on its own and compares
